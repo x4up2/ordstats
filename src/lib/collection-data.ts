@@ -202,7 +202,7 @@ const getCachedCollection = unstable_cache(
   },
   ["ordstats-public-collection"],
   {
-    revalidate: 300,
+    revalidate: 3600,
   },
 );
 
@@ -229,7 +229,7 @@ const getCachedCollections = unstable_cache(
   },
   ["ordstats-public-collections"],
   {
-    revalidate: 300,
+    revalidate: 3600,
   },
 );
 
@@ -273,7 +273,7 @@ const getCachedCollectionSnapshots =
     },
     ["ordstats-collection-history"],
     {
-      revalidate: 300,
+      revalidate: 3600,
     },
   );
 
@@ -378,7 +378,7 @@ const getCachedRecentCollectionSnapshotsForDirectory =
     },
     ["ordstats-directory-recent-history"],
     {
-      revalidate: 300,
+      revalidate: 3600,
     },
   );
 

@@ -185,6 +185,7 @@ export default function CollectionDirectory({
             {filteredCollections.map((collection) => (
               <Link
                 className="directory-row"
+                prefetch={false}
                 href={`/collection/${collection.slug}`}
                 key={collection.slug}
               >

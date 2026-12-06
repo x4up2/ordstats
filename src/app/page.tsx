@@ -12,6 +12,8 @@ import {
   type DistributionHealthHistoryPoint,
 } from "@/lib/distribution-health";
 
+export const revalidate = 3600;
+
 function toFiniteNumber(
   value: number | string | null,
 ) {

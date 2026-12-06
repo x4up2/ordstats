@@ -15,6 +15,12 @@ import {
 } from "@/lib/collection-data";
 import { calculateDistributionHealth } from "@/lib/distribution-health";
 
+export const revalidate = 3600;
+
+export async function generateStaticParams() {
+  return [];
+}
+
 type CollectionPageProps = {
   params: Promise<{
     slug: string;
