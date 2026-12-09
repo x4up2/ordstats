@@ -125,7 +125,7 @@ async function checkOrdServer() {
     headers: {
       Accept: "application/json",
     },
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(30_000),
   });
 
   if (!response.ok) {
@@ -141,6 +141,35 @@ async function checkOrdServer() {
       status.height?.toLocaleString("en-US") ?? "unknown"
     }`,
   );
+}
+
+async function checkOrdServerWithRetry() {
+  const delays = [0, 10_000, 30_000];
+
+  for (let attempt = 0; attempt < delays.length; attempt++) {
+    if (delays[attempt] > 0) {
+      console.log(
+        `Retrying ord server check in ${delays[attempt] / 1000}s...`
+      );
+      await new Promise((resolve) =>
+        setTimeout(resolve, delays[attempt])
+      );
+    }
+
+    try {
+      console.log(`Checking ord server (${attempt + 1}/3)...`);
+      await checkOrdServer();
+      return;
+    } catch (error) {
+      console.warn(
+        `ord server check failed (${attempt + 1}/3): ${error.message}`
+      );
+
+      if (attempt === delays.length - 1) {
+        throw error;
+      }
+    }
+  }
 }
 
 function createSupabaseClient() {
@@ -350,11 +379,6 @@ async function main() {
       continue;
     }
 
-    if (!ordServerChecked) {
-      await checkOrdServer();
-      ordServerChecked = true;
-    }
-
     const startedAt = new Date();
     const timestamp = startedAt
       .toISOString()
@@ -378,10 +402,34 @@ async function main() {
 
     await saveState(state);
 
-    const result = await runIndexCommand(
-      collection,
-      logPath,
-    );
+    let result;
+
+    if (!ordServerChecked) {
+      try {
+        await checkOrdServerWithRetry();
+        ordServerChecked = true;
+      } catch (error) {
+        const message =
+          `ord server unavailable after 3 attempts: ${error.message}`;
+
+        console.error(message);
+
+        await writeFile(logPath, message + "\n", "utf8");
+
+        result = {
+          success: false,
+          exitCode: null,
+          error: message,
+        };
+      }
+    }
+
+    if (!result) {
+      result = await runIndexCommand(
+        collection,
+        logPath,
+      );
+    }
 
     const finishedAt = new Date();
     const durationSeconds = Math.round(
