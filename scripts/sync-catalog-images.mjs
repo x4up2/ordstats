@@ -216,7 +216,38 @@ async function updateSupabaseImage(
   }
 }
 
-async function downloadImage(imageUrl) {
+function imageErrorDetail(error) {
+  const parts = [];
+  for (let item = error; item && parts.length < 5; item = item.cause) {
+    parts.push([item.code, item.message ?? String(item)].filter(Boolean).join(": "));
+  }
+  return parts.join(" / ");
+}
+
+function isRetryableImageError(error) {
+  if (["TimeoutError", "AbortError"].includes(error?.name)) return true;
+  if (error?.name === "TypeError" && /^(fetch failed|terminated)$/i.test(error.message)) return true;
+  const status = /^(?:Image|Collection page) HTTP (\d{3})\b/.exec(error?.message ?? "");
+  return status !== null && [408, 429, 500, 502, 503, 504].includes(Number(status[1]));
+}
+
+async function retryImageRead(label, operation) {
+  const delays = [0, 10_000, 30_000];
+  for (let attempt = 0; attempt < delays.length; attempt++) {
+    if (delays[attempt]) {
+      console.warn(`${label}: retry in ${delays[attempt] / 1000}s`);
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+    }
+    try {
+      return await operation();
+    } catch (error) {
+      console.warn(`${label}: attempt ${attempt + 1}/3 failed: ${imageErrorDetail(error)}`);
+      if (attempt === delays.length - 1 || !isRetryableImageError(error)) throw error;
+    }
+  }
+}
+
+async function downloadImageOnce(imageUrl) {
   const response = await fetch(imageUrl, {
     headers: {
       Accept:
@@ -275,6 +306,10 @@ async function downloadImage(imageUrl) {
     extension,
     contentType,
   };
+}
+
+async function downloadImage(imageUrl) {
+  return retryImageRead(`Image ${imageUrl}`, () => downloadImageOnce(imageUrl));
 }
 
 const downloaded = [];
@@ -347,24 +382,26 @@ for (const collection of catalog.collections) {
       continue;
     }
 
-    const pageResponse = await fetch(
-      collection.url,
-      {
-        headers: {
-          Accept: "text/html",
-          "User-Agent": "ORDstats/1.0",
+    const html = await retryImageRead(`${label} page`, async () => {
+      const pageResponse = await fetch(
+        collection.url,
+        {
+          headers: {
+            Accept: "text/html",
+            "User-Agent": "ORDstats/1.0",
+          },
+          signal: AbortSignal.timeout(30_000),
         },
-        signal: AbortSignal.timeout(30_000),
-      },
-    );
-
-    if (!pageResponse.ok) {
-      throw new Error(
-        `Collection page HTTP ${pageResponse.status}`,
       );
-    }
 
-    const html = await pageResponse.text();
+      if (!pageResponse.ok) {
+        throw new Error(
+          `Collection page HTTP ${pageResponse.status}`,
+        );
+      }
+
+      return await pageResponse.text();
+    });
 
     const name = collection.name
       .replace(/^\d+\s+/, "")
@@ -468,11 +505,12 @@ if (missing.length > 0) {
   console.log("");
   console.log("Images missing:");
   console.table(missing);
+  process.exitCode = 2;
 }
 
 if (failed.length > 0) {
   console.log("");
   console.log("Errors:");
   console.table(failed);
-  process.exitCode = 1;
+  process.exitCode = 2;
 }

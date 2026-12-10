@@ -25,7 +25,9 @@ echo "Downloading missing collection images…"
 "$NPM_BIN" run catalog:images -- --download-only
 download_exit_code=$?
 
-if [ "$download_exit_code" -ne 0 ]; then
+if [ "$download_exit_code" -eq 2 ]; then
+  echo "WARNING: some images are missing or failed; publishing available images."
+elif [ "$download_exit_code" -ne 0 ]; then
   echo "ERROR: collection image download failed."
   exit "$download_exit_code"
 fi
@@ -59,7 +61,11 @@ if [ "${#new_images[@]}" -eq 0 ]; then
   echo "Publishing existing local image URLs to Supabase…"
 
   "$NPM_BIN" run catalog:images -- --publish-local
-  exit $?
+  publish_exit_code=$?
+  if [ "$publish_exit_code" -ne 0 ]; then
+    exit "$publish_exit_code"
+  fi
+  exit "$download_exit_code"
 fi
 
 echo
@@ -208,4 +214,9 @@ if [ "$publish_exit_code" -ne 0 ]; then
 fi
 
 echo
+if [ "$download_exit_code" -ne 0 ]; then
+  echo "WARNING: image download was incomplete."
+  exit "$download_exit_code"
+fi
+
 echo "Collection images successfully deployed and published."
