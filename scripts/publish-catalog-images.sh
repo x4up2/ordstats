@@ -11,11 +11,6 @@ PROJECT_DIR="${SCRIPT_DIR:h}"
 
 NPM_BIN="/opt/homebrew/bin/npm"
 GIT_BIN="/usr/bin/git"
-CURL_BIN="/usr/bin/curl"
-
-SITE_BASE_URL="https://www.ordstats.net"
-MAX_DEPLOY_ATTEMPTS=60
-DEPLOY_RETRY_SECONDS=10
 
 cd "$PROJECT_DIR" || exit 1
 
@@ -56,16 +51,23 @@ done < <(
     -- public/collection-images
 )
 
-if [ "${#new_images[@]}" -eq 0 ]; then
-  echo "No new collection image needs deployment."
-  echo "Publishing existing local image URLs to Supabase…"
-
-  "$NPM_BIN" run catalog:images -- --publish-local
-  publish_exit_code=$?
-  if [ "$publish_exit_code" -ne 0 ]; then
-    exit "$publish_exit_code"
+# Even tracked files can be missing on the production deployment.
+# Reconcile Supabase with the catalogue after every download pass.
+publish_verified_images() {
+  local publish_code
+  "$NPM_BIN" run catalog:images -- --publish-local --recover-deploy
+  publish_code=$?
+  if [ "$publish_code" -ne 0 ]; then
+    echo "WARNING: image publication incomplete (exit $publish_code)."
+    return "$publish_code"
   fi
-  exit "$download_exit_code"
+  return "$download_exit_code"
+}
+
+if [ "${#new_images[@]}" -eq 0 ]; then
+  echo "No new files to commit. Checking for unpublished images…"
+  publish_verified_images
+  exit $?
 fi
 
 echo
@@ -153,70 +155,5 @@ if ! "$GIT_BIN" push origin main; then
   exit 1
 fi
 
-echo
-echo "Waiting for the images to be available on Vercel…"
-
-for image_path in "${new_images[@]}"; do
-  relative_path="${image_path#public/}"
-  image_url="$SITE_BASE_URL/$relative_path"
-
-  ready=0
-  attempt=1
-
-  while [ "$attempt" -le "$MAX_DEPLOY_ATTEMPTS" ]; do
-    if "$CURL_BIN" \
-      --fail \
-      --silent \
-      --location \
-      --max-time 20 \
-      --output /dev/null \
-      "${image_url}?deploy=${commit_hash}"
-    then
-      ready=1
-      break
-    fi
-
-    echo \
-      "Waiting for ${relative_path} " \
-      "($attempt/$MAX_DEPLOY_ATTEMPTS)…"
-
-    sleep "$DEPLOY_RETRY_SECONDS"
-    attempt=$((attempt + 1))
-  done
-
-  if [ "$ready" -ne 1 ]; then
-    echo
-    echo \
-      "ERROR: image is still unavailable after " \
-      "waiting for the Vercel deployment:"
-    echo "$image_url"
-    echo
-    echo \
-      "Supabase was not updated with the new " \
-      "local image URLs."
-    exit 1
-  fi
-
-  echo "Available: $image_url"
-done
-
-echo
-echo "Publishing local image URLs to Supabase…"
-
-"$NPM_BIN" run catalog:images -- --publish-local
-publish_exit_code=$?
-
-if [ "$publish_exit_code" -ne 0 ]; then
-  echo \
-    "ERROR: images were deployed, but Supabase " \
-    "publication failed."
-  exit "$publish_exit_code"
-fi
-
-echo
-if [ "$download_exit_code" -ne 0 ]; then
-  echo "WARNING: image download was incomplete."
-  exit "$download_exit_code"
-fi
-
-echo "Collection images successfully deployed and published."
+publish_verified_images
+exit $?

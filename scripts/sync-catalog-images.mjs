@@ -6,6 +6,17 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
+import { publishCatalogImages } from "./catalog-image-publication.mjs";
+
+const options = new Set([
+  "--check-only", "--recover-deploy", "--download-only", "--publish-local", "--force",
+]);
+if (process.argv.slice(2).some((arg) => !options.has(arg))) {
+  throw new Error("Unknown catalogue image option. Nothing changed.");
+}
+
+const checkOnly = process.argv.includes("--check-only");
+const recoverDeploy = process.argv.includes("--recover-deploy");
 
 const downloadOnly =
   process.argv.includes("--download-only");
@@ -15,17 +26,13 @@ const publishLocal =
 
 const force = process.argv.includes("--force");
 
-if (downloadOnly && publishLocal) {
-  throw new Error(
-    "--download-only and --publish-local cannot be combined.",
-  );
+if ([downloadOnly, publishLocal, checkOnly].filter(Boolean).length > 1 ||
+    (recoverDeploy && !publishLocal) || (force && (checkOnly || publishLocal))) {
+  throw new Error("Incompatible catalogue image options.");
 }
 
-const mode = publishLocal
-  ? "publish"
-  : downloadOnly
-    ? "download"
-    : "sync";
+const mode = checkOnly ? "check" : publishLocal ? "publish"
+  : downloadOnly ? "download" : "sync";
 
 const projectRoot = process.cwd();
 
@@ -35,9 +42,7 @@ const outputDirectory = path.join(
   "collection-images",
 );
 
-await mkdir(outputDirectory, {
-  recursive: true,
-});
+if (!checkOnly) await mkdir(outputDirectory, { recursive: true });
 
 const catalog = JSON.parse(
   await readFile(
@@ -200,22 +205,6 @@ async function findLocalImage(slug) {
   return null;
 }
 
-async function updateSupabaseImage(
-  slug,
-  publicUrl,
-) {
-  const { error } = await supabase
-    .from("collections")
-    .update({
-      image_url: publicUrl,
-    })
-    .eq("slug", slug);
-
-  if (error) {
-    throw new Error(error.message);
-  }
-}
-
 function imageErrorDetail(error) {
   const parts = [];
   for (let item = error; item && parts.length < 5; item = item.cause) {
@@ -313,7 +302,7 @@ async function downloadImage(imageUrl) {
 }
 
 const downloaded = [];
-const published = [];
+const candidates = [];
 const preserved = [];
 const missing = [];
 const failed = [];
@@ -326,7 +315,7 @@ for (const collection of catalog.collections) {
     const existingLocal =
       await findLocalImage(collection.slug);
 
-    if (mode === "publish") {
+    if (mode === "publish" || checkOnly) {
       if (!existingLocal) {
         missing.push({
           rank: collection.rank,
@@ -337,21 +326,7 @@ for (const collection of catalog.collections) {
         continue;
       }
 
-      await updateSupabaseImage(
-        collection.slug,
-        existingLocal.publicUrl,
-      );
-
-      published.push({
-        rank: collection.rank,
-        slug: collection.slug,
-        imageUrl: existingLocal.publicUrl,
-      });
-
-      console.log(
-        `${label} → ${existingLocal.publicUrl}`,
-      );
-
+      candidates.push({ ...collection, ...existingLocal });
       continue;
     }
 
@@ -366,19 +341,7 @@ for (const collection of catalog.collections) {
         `${label} → local file preserved`,
       );
 
-      if (mode === "sync") {
-        await updateSupabaseImage(
-          collection.slug,
-          existingLocal.publicUrl,
-        );
-
-        published.push({
-          rank: collection.rank,
-          slug: collection.slug,
-          imageUrl: existingLocal.publicUrl,
-        });
-      }
-
+      if (mode === "sync") candidates.push({ ...collection, ...existingLocal });
       continue;
     }
 
@@ -456,20 +419,11 @@ for (const collection of catalog.collections) {
 
     console.log(
       `${label} → ${publicUrl} ` +
-        `(${Math.round(buffer.length / 1024)} kB)`,
+        `(${buffer.length} bytes)`,
     );
 
     if (mode === "sync") {
-      await updateSupabaseImage(
-        collection.slug,
-        publicUrl,
-      );
-
-      published.push({
-        rank: collection.rank,
-        slug: collection.slug,
-        imageUrl: publicUrl,
-      });
+      candidates.push({ ...collection, filename, filePath, publicUrl });
     }
   } catch (error) {
     failed.push({
@@ -492,12 +446,20 @@ for (const collection of catalog.collections) {
 }
 
 console.log("");
+const result = await publishCatalogImages(supabase, candidates, {
+  checkOnly, recoverDeploy, force,
+});
+failed.push(...result.failed);
+
 console.log("ORDstats local image synchronization");
 console.log("------------------------------------");
 console.log(`Mode:       ${mode}`);
 console.log(`Downloaded: ${downloaded.length}`);
 console.log(`Preserved:  ${preserved.length}`);
-console.log(`Published:  ${published.length}`);
+console.log(`Unchanged:  ${result.unchanged}`);
+console.log(`Verified:   ${result.verified}`);
+console.log(`Published:  ${result.published}`);
+if (checkOnly) console.log(`Would update: ${result.wouldUpdate}`);
 console.log(`Missing:    ${missing.length}`);
 console.log(`Failed:     ${failed.length}`);
 
